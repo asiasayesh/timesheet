@@ -139,14 +139,30 @@ export const splitRows = (days) => {
   return right.map((r, i) => ({ right: r, left: left[i] ?? null }))
 }
 
+const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹'
+const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩'
+
+/** Map Persian and Arabic-Indic digits to ASCII. */
+export const toAscii = (value) =>
+  String(value ?? '')
+    .replace(/[۰-۹]/g, (d) => FA_DIGITS.indexOf(d))
+    .replace(/[٠-٩]/g, (d) => AR_DIGITS.indexOf(d))
+
+export const paintDigits = (value, digit = String) =>
+  toAscii(value).replace(/\d/g, (d) => digit(+d))
+
+const keyDigit = (event) => {
+  const key = toAscii(event.key)
+  if (/^\d$/.test(key)) return key
+  return event.code.match(/^(?:Digit|Numpad)(\d)$/)?.[1] ?? null
+}
+
 /** Parse H:MM, H.MM, or bare minutes → signed total minutes. */
 export const parseHm = (str) => {
-  const s = String(str ?? '')
+  const s = toAscii(str)
     .trim()
     .replace(/\u200e|\u200f|\ufeff/g, '')
     .replace(/[−–—]/g, '-')
-    .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
-    .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
   if (!s) return null
   const sign = s.startsWith('-') ? -1 : 1
   const body = s.replace(/^[+-]/, '')
@@ -195,40 +211,46 @@ const hmValue = (value, signed) => {
 /** Bind segmented HH:MM editing with `-` as an off-day marker. */
 export const bindHmInput = (
   el,
-  { onChange, onBlur, blank = false, signed = false } = {},
+  { onChange, onBlur, blank = false, signed = false, digit = String } = {},
 ) => {
   const change = () => onChange?.()
   const select = (minutes) => hmSelect(el, minutes)
-  const empty = () => !el.value.trim()
+  const read = () => toAscii(el.value)
+  const write = (value) => {
+    el.value = paintDigits(value, digit)
+  }
+  const empty = () => !read().trim()
+  const dash = () => read() === '-'
 
   el.maxLength = signed ? 6 : 5
   el.onfocus = () => {
-    el.value = hmValue(el.value, signed)
+    write(hmValue(read(), signed))
     if (blank && empty()) return
-    if (!el.value) el.value = HM
-    el.value === '-' ? el.select() : select(false)
+    if (!read()) write(HM)
+    if (dash()) el.select()
+    else select(false)
   }
   el.onclick = () => {
     if (blank && empty()) return
     const minutes = (el.selectionStart ?? 0) >= hmOffset(el) + 3
-    setTimeout(() => el.value === '-' ? el.select() : select(minutes))
+    setTimeout(() => dash() ? el.select() : select(minutes))
   }
   el.onkeydown = (event) => {
     if (event.key === '-') {
       event.preventDefault()
-      const minutes = parseHm(el.value)
-      el.value = !signed || el.value === '-' || !minutes
-        ? '-'
-        : formatHmPad(-minutes)
-      el.value === '-' ? el.select() : select(false)
+      const minutes = parseHm(read())
+      write(!signed || dash() || !minutes ? '-' : formatHmPad(-minutes))
+      if (dash()) el.select()
+      else select(false)
       change()
       return
     }
-    if (/^\d$/.test(event.key)) {
+    const typed = keyDigit(event)
+    if (typed != null) {
       event.preventDefault()
-      const wasDash = el.value === '-'
-      if (!/^-?\d{2}:\d{2}$/.test(el.value)) {
-        el.value = wasDash && signed ? `-${HM}` : HM
+      const wasDash = dash()
+      if (!/^-?\d{2}:\d{2}$/.test(read())) {
+        write(wasDash && signed ? `-${HM}` : HM)
         select(false)
       }
       const start = el.selectionStart ?? 0
@@ -238,13 +260,14 @@ export const bindHmInput = (
         : start < offset + 3
           ? Math.min(Math.max(start, offset), offset + 1)
           : Math.min(Math.max(start, offset + 3), offset + 4)
-      el.value = `${el.value.slice(0, pos)}${event.key}${el.value.slice(pos + 1)}`
+      const value = read()
+      write(`${value.slice(0, pos)}${typed}${value.slice(pos + 1)}`)
       if (wasDash || pos === offset + 1) select(true)
       else el.setSelectionRange(pos + 1, pos + 1)
       change()
       return
     }
-    if (event.key === 'Tab' && el.value !== '-') {
+    if (event.key === 'Tab' && !dash()) {
       if (blank && empty()) return
       const minutes = (el.selectionStart ?? 0) >= 3
       if ((!event.shiftKey && minutes) || (event.shiftKey && !minutes)) return
@@ -253,8 +276,7 @@ export const bindHmInput = (
       select(!event.shiftKey)
       return
     }
-    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-      && el.value !== '-') {
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !dash()) {
       if (blank && empty()) return
       event.preventDefault()
       select(event.key === 'ArrowRight')
@@ -262,7 +284,7 @@ export const bindHmInput = (
     }
     if (event.key === 'Delete' && !blank) {
       event.preventDefault()
-      el.value = HM
+      write(HM)
       select(false)
       change()
       return
@@ -270,8 +292,8 @@ export const bindHmInput = (
     if (event.key === 'Backspace' || event.key === 'Delete') {
       if (blank && empty()) return
       event.preventDefault()
-      if (el.value === '-') {
-        el.value = ''
+      if (dash()) {
+        write('')
         change()
         return
       }
@@ -281,9 +303,9 @@ export const bindHmInput = (
       const offset = hmOffset(el)
       const positions = [0, 1, 3, 4].map((pos) => pos + offset).filter((pos) =>
         start === end ? pos === Math.max(0, at) : pos >= start && pos < end)
-      el.value = [...el.value]
+      write([...read()]
         .map((char, pos) => positions.includes(pos) ? '0' : char)
-        .join('')
+        .join(''))
       select(start >= offset + 3)
       change()
       return
@@ -293,7 +315,7 @@ export const bindHmInput = (
     }
   }
   el.onblur = () => {
-    el.value = hmValue(el.value, signed)
+    write(hmValue(read(), signed))
     change()
     onBlur?.()
   }

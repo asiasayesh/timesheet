@@ -12,6 +12,8 @@ import {
   formatHm,
   formatHmPad,
   bindHmInput,
+  toAscii,
+  paintDigits,
 } from './sheet.js'
 
 const configKey = 'timesheet:config'
@@ -26,7 +28,10 @@ const dumpSheet = (root) =>
   Object.fromEntries(
     [...root.querySelectorAll('input[name]')]
       .filter((el) => sheetField.test(el.name))
-      .map((el) => [el.name, el.value]),
+      .map((el) => [
+        el.name,
+        el.name.startsWith('notes-') ? el.value : toAscii(el.value),
+      ]),
   )
 
 const cleanSheet = (sheet) =>
@@ -126,7 +131,7 @@ const applyStartHour = (hour) => {
   let changed = false
 
   for (const el of sheet.querySelectorAll('input[name^="start-"]')) {
-    if (el.value === '-' || el.value === next) continue
+    if (el.value === '-' || toAscii(el.value) === next) continue
     updated[el.name] = next
     changed = true
   }
@@ -302,7 +307,11 @@ const render = () => {
 
   for (const [name, value] of Object.entries(config.sheet)) {
     const el = sheet.querySelector(`[name="${name}"]`)
-    if (el) el.value = value
+    if (el) {
+      el.value = el.name.startsWith('notes-')
+        ? value
+        : paintDigits(value, t.digit)
+    }
   }
 
   const syncTotal = () => {
@@ -337,6 +346,7 @@ const render = () => {
 
   bindHmInput(startHourEl, {
     blank: true,
+    digit: t.digit,
     onBlur: () => applyStartHour(startHourEl.value),
   })
 
@@ -367,10 +377,13 @@ const render = () => {
   for (const el of inputs) {
     if (el.name.startsWith('notes-')) {
       el.oninput = saveFields
+      el.onfocus = () => el.select()
+      el.onclick = () => setTimeout(() => el.select())
       continue
     }
     bindHmInput(el, {
       signed: el.name.startsWith('extra-'),
+      digit: t.digit,
       onChange: () => {
         if (el.name.startsWith('extra-')) syncTotal()
         saveFields()
